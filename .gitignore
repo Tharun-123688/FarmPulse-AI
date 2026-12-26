@@ -1,0 +1,28 @@
+# Environment & secret files (never commit)
+.env
+.env.*
+!.env.example
+
+# Dependencies & virtual environments
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# Build outputs & logs
+dist/
+build/
+logs/
+*.log
+npm-debug.log*
+
+# Local databases, datasets & archives
+*.db
+*.sqlite
+*.sqlite3
+*.zip
+
+# OS & editor files
+.DS_Store
+Thumbs.db

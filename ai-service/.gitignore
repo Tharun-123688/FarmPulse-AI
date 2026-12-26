@@ -1,0 +1,21 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+
+# Large trained model weights & checkpoints (never commit to Git)
+models/*.pth
+!models/plantvillage_mobilenetv2.pth
+models/*.pt
+models/*.onnx
+models/*.h5
+models/*.bin
+models/*.safetensors
+
+# Training datasets, splits, and intermediate artifacts
+training/data/
+training/datasets/
+training/checkpoints/
+training/outputs/
+*.zip
