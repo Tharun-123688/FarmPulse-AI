@@ -1,15 +1,13 @@
-from contextlib import asynccontextmanager
+import gc
 from io import BytesIO
 import json
 import os
 from pathlib import Path
+import threading
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from PIL import Image, ImageOps, UnidentifiedImageError
-import torch
-from torchvision import transforms
-from torchvision.models import mobilenet_v2
 
 from guidance import (
     build_prevention_guidance,
@@ -34,16 +32,11 @@ CONFIDENCE_THRESHOLD = float(os.getenv("CONFIDENCE_THRESHOLD", "0.70"))
 AMBIGUITY_HIGH_THRESHOLD = 0.80
 AMBIGUITY_MARGIN_THRESHOLD = 0.15
 
-INFERENCE_TRANSFORM = transforms.Compose(
-    [
-        transforms.Resize(256),
-        transforms.CenterCrop(IMG_SIZE),
-        transforms.ToTensor(),
-        transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
-    ]
-)
+_MODEL_LOCK = threading.Lock()
 
 MODEL_STATE: Dict[str, Any] = {
+    "torch": None,
+    "transform": None,
     "model": None,
     "class_names": [],
     "model_path": None,
@@ -83,11 +76,27 @@ def _load_class_names(class_names_path: Path, checkpoint: Any) -> List[str]:
     return [str(name) for name in classes]
 
 
+def _configure_cpu_threads(torch_module: Any) -> None:
+    raw_threads = (os.getenv("TORCH_NUM_THREADS") or os.getenv("OMP_NUM_THREADS") or "1").strip()
+    try:
+        num_threads = int(raw_threads)
+    except ValueError:
+        num_threads = 1
+    if num_threads < 1:
+        num_threads = 1
+    try:
+        torch_module.set_num_threads(num_threads)
+    except RuntimeError:
+        pass
+
+
 def load_plant_disease_model() -> None:
-    """Safely load MobileNetV2 weights and PlantVillage 38-class labels into memory."""
+    """Lazily import PyTorch/TorchVision and load MobileNetV2 weights into memory."""
     model_path = _resolve_model_path()
     class_names_path = _resolve_class_names_path()
 
+    MODEL_STATE["torch"] = None
+    MODEL_STATE["transform"] = None
     MODEL_STATE["model"] = None
     MODEL_STATE["class_names"] = []
     MODEL_STATE["model_path"] = str(model_path)
@@ -99,7 +108,15 @@ def load_plant_disease_model() -> None:
         MODEL_STATE["load_error"] = f"Model weights file not found at {model_path}."
         return
 
+    checkpoint = None
     try:
+        # Lazy imports keep startup memory low until the first analysis request.
+        import torch
+        from torchvision import transforms
+        from torchvision.models import mobilenet_v2
+
+        _configure_cpu_threads(torch)
+
         checkpoint = torch.load(model_path, map_location="cpu", weights_only=True)
         if not isinstance(checkpoint, dict) or "model_state_dict" not in checkpoint:
             raise ValueError("Checkpoint must be a dictionary containing 'model_state_dict'.")
@@ -118,26 +135,36 @@ def load_plant_disease_model() -> None:
         model.load_state_dict(checkpoint["model_state_dict"], strict=True)
         model.eval()
 
+        inference_transform = transforms.Compose(
+            [
+                transforms.Resize(256),
+                transforms.CenterCrop(IMG_SIZE),
+                transforms.ToTensor(),
+                transforms.Normalize(mean=IMAGENET_MEAN, std=IMAGENET_STD),
+            ]
+        )
+
+        MODEL_STATE["torch"] = torch
+        MODEL_STATE["transform"] = inference_transform
         MODEL_STATE["model"] = model
         MODEL_STATE["class_names"] = class_names
         MODEL_STATE["model_loaded"] = True
     except Exception as exc:
+        MODEL_STATE["torch"] = None
+        MODEL_STATE["transform"] = None
         MODEL_STATE["model"] = None
         MODEL_STATE["model_loaded"] = False
         MODEL_STATE["load_error"] = str(exc)
-
-
-@asynccontextmanager
-async def lifespan(_app: FastAPI):
-    load_plant_disease_model()
-    yield
+    finally:
+        if checkpoint is not None:
+            del checkpoint
+            gc.collect()
 
 
 app = FastAPI(
     title="FarmPulse AI - Crop Doctor Service",
     description="Open-source FastAPI service running MobileNetV2 PlantVillage (38-class) inference.",
     version="0.2.0",
-    lifespan=lifespan,
 )
 
 
@@ -148,20 +175,25 @@ def is_model_configured() -> bool:
 def ensure_model_loaded() -> bool:
     if MODEL_STATE["model_loaded"] and MODEL_STATE["model"] is not None:
         return True
-    if is_model_configured() and MODEL_STATE["load_error"] is None:
-        load_plant_disease_model()
-    return bool(MODEL_STATE["model_loaded"] and MODEL_STATE["model"] is not None)
+    with _MODEL_LOCK:
+        if MODEL_STATE["model_loaded"] and MODEL_STATE["model"] is not None:
+            return True
+        if is_model_configured() and MODEL_STATE["load_error"] is None:
+            load_plant_disease_model()
+        return bool(MODEL_STATE["model_loaded"] and MODEL_STATE["model"] is not None)
 
 
 @app.get("/health")
 def health_check():
     model_configured = is_model_configured()
-    model_loaded = ensure_model_loaded()
+    model_loaded = bool(MODEL_STATE["model_loaded"] and MODEL_STATE["model"] is not None)
 
     if model_loaded:
         message = "AI service is running with MobileNetV2 PlantVillage model loaded."
-    elif model_configured:
+    elif model_configured and MODEL_STATE["load_error"]:
         message = "Model file detected, but loading failed. AI predictions are disabled."
+    elif model_configured:
+        message = "AI service is running. MobileNetV2 model is ready and will load on the first analysis request."
     else:
         message = "AI service is running. No trained plant disease model is configured yet."
 
@@ -244,7 +276,9 @@ async def analyze_leaf(
             "image_metadata": image_metadata,
         }
 
-    input_tensor = INFERENCE_TRANSFORM(rgb_image).unsqueeze(0)
+    torch = MODEL_STATE["torch"]
+    inference_transform = MODEL_STATE["transform"]
+    input_tensor = inference_transform(rgb_image).unsqueeze(0)
     with torch.inference_mode():
         logits = MODEL_STATE["model"](input_tensor)
         probs = torch.softmax(logits, dim=1)[0]
