@@ -1,6 +1,7 @@
 """Safe, non-chemical plant care guidance and PlantVillage label utilities."""
 
-from typing import Dict, List, Optional
+import re
+from typing import Any, Dict, List, Optional
 
 PLANTVILLAGE_SUPPORTED_CROPS = [
     "Apple",
@@ -102,6 +103,44 @@ def _normalize_crop_key(raw_crop: str) -> str:
     return lowered.strip()
 
 
+def resolve_user_crop_group(user_crop_name: Optional[str]) -> Dict[str, Any]:
+    """
+    Classify a user-entered crop name as supported (mapped to a PlantVillage group),
+    unsupported (known crop outside PlantVillage's 14 crops), or unspecified.
+    """
+    if not user_crop_name:
+        return {"group": None, "is_supported": None, "unsupported_match": None}
+
+    cleaned = " ".join(user_crop_name.lower().strip().split())
+    if not cleaned:
+        return {"group": None, "is_supported": None, "unsupported_match": None}
+
+    tokens = {tok.strip(".,()/ -") for tok in cleaned.split()}
+    for unsupported in sorted(UNSUPPORTED_COMMON_CROPS, key=len, reverse=True):
+        if " " in unsupported:
+            if re.search(rf"\b{re.escape(unsupported)}\b", cleaned):
+                return {"group": None, "is_supported": False, "unsupported_match": unsupported}
+        elif unsupported == cleaned or unsupported in tokens:
+            return {"group": None, "is_supported": False, "unsupported_match": unsupported}
+
+    user_group = SUPPORTED_CROP_ALIASES.get(cleaned)
+    if user_group is None:
+        for alias in sorted(SUPPORTED_CROP_ALIASES.keys(), key=len, reverse=True):
+            group = SUPPORTED_CROP_ALIASES[alias]
+            if " " in alias:
+                if re.search(rf"\b{re.escape(alias)}\b", cleaned):
+                    user_group = group
+                    break
+            elif alias in tokens:
+                user_group = group
+                break
+
+    if user_group:
+        return {"group": user_group, "is_supported": True, "unsupported_match": None}
+
+    return {"group": None, "is_supported": None, "unsupported_match": None}
+
+
 def format_plantvillage_label(raw_class: str) -> Dict[str, str]:
     """Parse a PlantVillage class string ('Crop___Condition') into readable labels."""
     if "___" in raw_class:
@@ -130,43 +169,147 @@ def format_plantvillage_label(raw_class: str) -> Dict[str, str]:
     }
 
 
-def evaluate_crop_scope(user_crop_name: Optional[str], predicted_crop_label: str) -> Optional[str]:
+def resolve_crop_scope(user_crop_name: Optional[str], predicted_crop_label: str) -> Dict[str, Any]:
     """
-    Check whether the user-entered crop name conflicts with the supported
-    14 PlantVillage crops or differs from the model's top predicted crop.
+    Evaluate whether the user-selected crop matches the model's highest predicted crop.
+    Returns structured status plus a backward-compatible warning string.
     """
-    if not user_crop_name:
-        return None
+    resolved = resolve_user_crop_group(user_crop_name)
+    user_group = resolved["group"]
+    pred_group = _normalize_crop_key(predicted_crop_label)
 
-    cleaned = " ".join(user_crop_name.lower().strip().split())
-    if not cleaned:
-        return None
-
-    tokens = {tok.strip(".,()/ -") for tok in cleaned.split()}
-    for unsupported in UNSUPPORTED_COMMON_CROPS:
-        if unsupported == cleaned or unsupported in tokens:
-            return (
+    if resolved["is_supported"] is False:
+        return {
+            "status": "unsupported_crop",
+            "user_crop_group": None,
+            "predicted_crop_group": pred_group or None,
+            "is_supported_crop": False,
+            "warning": (
                 f'Entered crop "{user_crop_name}" is outside the 14 crops included in the '
                 "PlantVillage dataset. Any predicted class below is only a closest visual "
                 "reference and must not be treated as a diagnosis for this crop."
-            )
+            ),
+        }
 
-    user_group = SUPPORTED_CROP_ALIASES.get(cleaned)
-    if user_group is None:
-        for alias, group in SUPPORTED_CROP_ALIASES.items():
-            if alias in tokens:
-                user_group = group
-                break
+    if user_group and pred_group:
+        if user_group != pred_group:
+            return {
+                "status": "crop_mismatch",
+                "user_crop_group": user_group,
+                "predicted_crop_group": pred_group,
+                "is_supported_crop": True,
+                "warning": (
+                    "The AI's strongest visual match belongs to a different crop. "
+                    "Please verify the uploaded image. "
+                    f'You selected "{user_crop_name}", while the highest overall visual match '
+                    f'was "{predicted_crop_label}".'
+                ),
+            }
+        return {
+            "status": "crop_match",
+            "user_crop_group": user_group,
+            "predicted_crop_group": pred_group,
+            "is_supported_crop": True,
+            "warning": None,
+        }
 
-    pred_group = _normalize_crop_key(predicted_crop_label)
-    if user_group and pred_group and user_group != pred_group:
-        return (
-            f'You entered crop "{user_crop_name}", while the closest visual match was for '
-            f'"{predicted_crop_label}". Because leaf appearance or angle may be ambiguous, '
-            "treat this output with caution and verify visually before acting."
+    return {
+        "status": "unspecified",
+        "user_crop_group": None,
+        "predicted_crop_group": pred_group or None,
+        "is_supported_crop": None,
+        "warning": None,
+    }
+
+
+def evaluate_crop_scope(user_crop_name: Optional[str], predicted_crop_label: str) -> Optional[str]:
+    """
+    Backward-compatible helper returning only the warning string (or None).
+    """
+    return resolve_crop_scope(user_crop_name, predicted_crop_label)["warning"]
+
+
+def annotate_predictions_for_crop(
+    predictions: List[Dict[str, Any]],
+    user_crop_group: Optional[str],
+    is_supported_crop: Optional[bool],
+) -> List[Dict[str, Any]]:
+    """
+    Attach matches_selected_crop flag to each top prediction without altering
+    rank, labels, or model confidence values.
+    """
+    annotated: List[Dict[str, Any]] = []
+    for item in predictions:
+        if user_crop_group is not None:
+            matches: Optional[bool] = _normalize_crop_key(item.get("crop_label", "")) == user_crop_group
+        elif is_supported_crop is False:
+            matches = False
+        else:
+            matches = None
+        annotated.append({**item, "matches_selected_crop": matches})
+    return annotated
+
+
+def build_crop_validation_summary(
+    user_crop_name: Optional[str],
+    top_predictions: List[Dict[str, Any]],
+    crop_scope: Dict[str, Any],
+    is_low_confidence: bool,
+) -> Dict[str, Any]:
+    """
+    Build crop-selection-aware validation metadata separating highest overall
+    prediction from highest matching-crop prediction in the top results.
+    """
+    status = crop_scope["status"]
+    user_group = crop_scope["user_crop_group"]
+    best = top_predictions[0] if top_predictions else None
+    matching = [item for item in top_predictions if item.get("matches_selected_crop") is True]
+    highest_matching = matching[0] if matching else None
+
+    if status == "unsupported_crop":
+        note = (
+            f'"{user_crop_name}" is outside the 14 crops supported by the PlantVillage model, '
+            "so no matching-crop prediction is available."
         )
+    elif status == "crop_mismatch":
+        if highest_matching is not None:
+            note = (
+                f'Lower-ranked visual matches for "{user_crop_name}" are shown separately '
+                "for reference only and are not confirmed diagnoses."
+            )
+        else:
+            note = (
+                f'No reliable matching-crop result was found for "{user_crop_name}" '
+                "among the top 3 visual matches. Please upload a clearer single-leaf photo."
+            )
+    elif status == "crop_match":
+        note = (
+            "The highest overall visual match belongs to your selected crop, "
+            "but confidence is low or split. Do not treat this as a confirmed diagnosis."
+            if is_low_confidence
+            else "The highest overall visual match belongs to your selected crop."
+        )
+    else:
+        note = None
 
-    return None
+    return {
+        "status": status,
+        "selected_crop": user_crop_name,
+        "selected_crop_group": user_group,
+        "is_supported_crop": crop_scope["is_supported_crop"],
+        "is_low_confidence": bool(is_low_confidence),
+        "highest_overall_matches_selected_crop": (
+            status == "crop_match"
+            if user_group is not None
+            else (False if status == "unsupported_crop" else None)
+        ),
+        "matching_prediction_count": len(matching),
+        "has_matching_prediction": len(matching) > 0,
+        "highest_overall_prediction": best,
+        "highest_matching_prediction": highest_matching,
+        "matching_predictions": matching,
+        "note": note,
+    }
 
 
 def _classify_condition_category(raw_class: str) -> str:

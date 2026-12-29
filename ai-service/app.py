@@ -10,9 +10,11 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 from guidance import (
+    annotate_predictions_for_crop,
+    build_crop_validation_summary,
     build_prevention_guidance,
-    evaluate_crop_scope,
     format_plantvillage_label,
+    resolve_crop_scope,
 )
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -314,7 +316,20 @@ async def analyze_leaf(
     is_low_confidence = best["confidence"] < CONFIDENCE_THRESHOLD or (
         best["confidence"] < AMBIGUITY_HIGH_THRESHOLD and confidence_gap < AMBIGUITY_MARGIN_THRESHOLD
     )
-    crop_scope_warning = evaluate_crop_scope(cleaned_crop, best["crop_label"])
+    crop_scope = resolve_crop_scope(cleaned_crop, best["crop_label"])
+    crop_scope_warning = crop_scope["warning"]
+    top_predictions = annotate_predictions_for_crop(
+        top_predictions,
+        user_crop_group=crop_scope["user_crop_group"],
+        is_supported_crop=crop_scope["is_supported_crop"],
+    )
+    best = top_predictions[0]
+    crop_validation = build_crop_validation_summary(
+        user_crop_name=cleaned_crop,
+        top_predictions=top_predictions,
+        crop_scope=crop_scope,
+        is_low_confidence=is_low_confidence,
+    )
     is_uncertain = bool(is_low_confidence or crop_scope_warning)
 
     if crop_scope_warning:
@@ -363,6 +378,7 @@ async def analyze_leaf(
         "diagnosis_confidence_level": confidence_level,
         "is_uncertain": is_uncertain,
         "crop_scope_warning": crop_scope_warning,
+        "crop_validation": crop_validation,
         "top_predictions": top_predictions,
         "prevention_guidance": prevention_guidance,
         "disclaimer": (

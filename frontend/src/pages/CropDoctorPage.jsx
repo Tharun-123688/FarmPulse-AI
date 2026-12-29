@@ -362,124 +362,293 @@ export function CropDoctorPage() {
               ) : (
                 <div className="mt-4 space-y-4">
                   {analysisResult.modelLoaded && analysisResult.predictedDisplay ? (
-                    <>
-                      <div
-                        className={`rounded-2xl border p-4 text-sm ${
-                          analysisResult.isUncertain
-                            ? 'border-amber-300 bg-amber-50 text-amber-950'
-                            : analysisResult.isHealthy
-                              ? 'border-emerald-300 bg-emerald-50/80 text-forest-900'
-                              : 'border-emerald-200 bg-mint-50 text-forest-900'
-                        }`}
-                      >
-                        <div className="flex items-start gap-3">
-                          {analysisResult.isUncertain ? (
-                            <AlertTriangle
-                              className="mt-0.5 h-5 w-5 shrink-0 text-amber-700"
-                              aria-hidden="true"
-                            />
-                          ) : (
-                            <CheckCircle2
-                              className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <div className="min-w-0 flex-1">
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <p className="font-bold">
-                                {analysisResult.cropScopeWarning
-                                  ? 'Outside Supported Crop Scope — Unconfirmed Reference'
-                                  : analysisResult.isUncertain
-                                    ? 'Low Confidence / Uncertain Screening — Not a Confirmed Diagnosis'
-                                    : analysisResult.predictedDisplay}
-                              </p>
-                              {typeof analysisResult.confidencePercent === 'number' && (
-                                <span
-                                  className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                                    analysisResult.isUncertain
-                                      ? 'bg-amber-200/80 text-amber-950'
-                                      : 'bg-emerald-600 text-white'
+                    (() => {
+                      const validation = analysisResult.cropValidation || null
+                      const validationStatus =
+                        validation?.status ||
+                        (analysisResult.cropScopeWarning ? 'unsupported_crop' : 'unspecified')
+                      const isCropMismatch = validationStatus === 'crop_mismatch'
+                      const isUnsupportedCrop = validationStatus === 'unsupported_crop'
+                      const isCropMatch = validationStatus === 'crop_match'
+                      const selectedCropLabel = validation?.selectedCrop || analysisResult.cropName
+                      const matchingPredictions = Array.isArray(validation?.matchingPredictions)
+                        ? validation.matchingPredictions
+                        : []
+                      const highestOverall = validation?.highestOverallPrediction || {
+                        rank: 1,
+                        display_name: analysisResult.predictedDisplay,
+                        crop_label: analysisResult.predictedCrop,
+                        confidence_percent: analysisResult.confidencePercent,
+                      }
+                      const highestMatching =
+                        validation?.highestMatchingPrediction || matchingPredictions[0] || null
+                      const overallPct = Math.min(
+                        100,
+                        Math.max(0, Number(highestOverall?.confidence_percent ?? analysisResult.confidencePercent ?? 0))
+                      )
+                      const verdictTitle = isCropMismatch
+                        ? 'Crop Mismatch — Please Verify Uploaded Image'
+                        : isUnsupportedCrop
+                          ? 'Outside Supported Crop Scope — Unconfirmed Reference'
+                          : analysisResult.isUncertain
+                            ? 'Low Confidence / Uncertain Screening — Not a Confirmed Diagnosis'
+                            : analysisResult.predictedDisplay
+
+                      return (
+                        <>
+                          <div
+                            className={`rounded-2xl border p-4 text-sm ${
+                              analysisResult.isUncertain
+                                ? 'border-amber-300 bg-amber-50 text-amber-950'
+                                : analysisResult.isHealthy
+                                  ? 'border-emerald-300 bg-emerald-50/80 text-forest-900'
+                                  : 'border-emerald-200 bg-mint-50 text-forest-900'
+                            }`}
+                          >
+                            <div className="flex items-start gap-3">
+                              {analysisResult.isUncertain ? (
+                                <AlertTriangle
+                                  className="mt-0.5 h-5 w-5 shrink-0 text-amber-700"
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <CheckCircle2
+                                  className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600"
+                                  aria-hidden="true"
+                                />
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <p className="font-bold">{verdictTitle}</p>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    {isCropMatch && !analysisResult.isUncertain && (
+                                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-semibold text-forest-900">
+                                        Matches selected crop
+                                      </span>
+                                    )}
+                                    {isCropMismatch && validation?.isLowConfidence && (
+                                      <span className="rounded-full bg-amber-200/70 px-2 py-0.5 text-[11px] font-semibold text-amber-950">
+                                        Low confidence
+                                      </span>
+                                    )}
+                                    {typeof analysisResult.confidencePercent === 'number' && (
+                                      <span
+                                        className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                                          analysisResult.isUncertain
+                                            ? 'bg-amber-200/80 text-amber-950'
+                                            : 'bg-emerald-600 text-white'
+                                        }`}
+                                      >
+                                        {analysisResult.confidencePercent.toFixed(1)}%
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <p
+                                  className={`mt-1.5 text-xs leading-relaxed sm:text-sm ${
+                                    analysisResult.isUncertain ? 'text-amber-900' : 'text-slate-700'
                                   }`}
                                 >
-                                  {analysisResult.confidencePercent.toFixed(1)}%
+                                  {isCropMismatch
+                                    ? "The AI's strongest visual match belongs to a different crop. Please verify the uploaded image."
+                                    : analysisResult.message}
+                                </p>
+
+                                {isCropMismatch && (
+                                  <p className="mt-1.5 text-xs text-amber-900/90">
+                                    Selected crop: <span className="font-semibold">{selectedCropLabel}</span>
+                                    {' · '}
+                                    Strongest visual crop:{' '}
+                                    <span className="font-semibold">{analysisResult.predictedCrop}</span>
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {(isCropMismatch || isUnsupportedCrop) && (
+                            <div className="rounded-2xl border border-amber-200 bg-amber-50/40 p-4">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                                  Highest Overall Visual Match
+                                </h3>
+                                <span className="rounded-full bg-amber-200/80 px-2 py-0.5 text-[11px] font-semibold text-amber-950">
+                                  {isCropMismatch ? 'Different crop' : 'Reference only'}
                                 </span>
+                              </div>
+                              <div className="mt-2.5 flex items-center justify-between gap-2 text-sm font-semibold text-slate-900">
+                                <span className="truncate">
+                                  #{highestOverall?.rank || 1} {highestOverall?.display_name}
+                                </span>
+                                <span className="shrink-0">{overallPct.toFixed(1)}%</span>
+                              </div>
+                              <div className="mt-1.5 h-2 w-full overflow-hidden rounded-full bg-slate-200">
+                                <div
+                                  className="h-full rounded-full bg-amber-500"
+                                  style={{ width: `${overallPct}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+
+                          {(isCropMismatch || isUnsupportedCrop) && validation && (
+                            <div className="rounded-2xl border border-slate-200 bg-slate-50/90 p-4">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                                  {isCropMismatch
+                                    ? `Matches for Selected Crop: ${selectedCropLabel}`
+                                    : `Selected Crop Check: ${selectedCropLabel}`}
+                                </h3>
+                                {isCropMismatch && highestMatching && (
+                                  <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[11px] font-semibold text-slate-700">
+                                    Unconfirmed reference only
+                                  </span>
+                                )}
+                              </div>
+
+                              {isUnsupportedCrop ? (
+                                <p className="mt-2 text-xs leading-relaxed text-slate-700">
+                                  {validation.note ||
+                                    `"${selectedCropLabel}" is outside the 14 supported PlantVillage crops, so no matching-crop result is available.`}
+                                </p>
+                              ) : highestMatching ? (
+                                <div className="mt-2.5 space-y-2.5">
+                                  <div className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs text-slate-800">
+                                    <p className="font-semibold text-slate-900">
+                                      Highest matching-crop prediction: #{highestMatching.rank}{' '}
+                                      {highestMatching.display_name} (
+                                      {Number(highestMatching.confidence_percent || 0).toFixed(1)}%)
+                                    </p>
+                                    <p className="mt-0.5 text-slate-600">
+                                      Shown separately from the highest overall prediction and NOT a confirmed diagnosis.
+                                    </p>
+                                  </div>
+
+                                  <ul className="space-y-2">
+                                    {matchingPredictions.map((item) => {
+                                      const pct = Math.min(
+                                        100,
+                                        Math.max(0, Number(item.confidence_percent || 0))
+                                      )
+                                      return (
+                                        <li
+                                          key={`match-${item.rank}-${item.raw_class}`}
+                                          className="text-xs"
+                                        >
+                                          <div className="flex items-center justify-between gap-2 font-medium text-slate-800">
+                                            <span className="truncate">
+                                              #{item.rank} {item.display_name}
+                                            </span>
+                                            <span className="shrink-0 font-semibold text-slate-900">
+                                              {pct.toFixed(1)}%
+                                            </span>
+                                          </div>
+                                          <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                                            <div
+                                              className="h-full rounded-full bg-sky-600"
+                                              style={{ width: `${pct}%` }}
+                                            />
+                                          </div>
+                                        </li>
+                                      )
+                                    })}
+                                  </ul>
+
+                                  {validation.note && (
+                                    <p className="text-[11px] leading-relaxed text-slate-600">
+                                      {validation.note}
+                                    </p>
+                                  )}
+                                </div>
+                              ) : (
+                                <p className="mt-2 text-xs leading-relaxed text-slate-700">
+                                  {validation.note ||
+                                    `No reliable matching-crop result was found for "${selectedCropLabel}" in the top 3 visual matches.`}
+                                </p>
                               )}
                             </div>
+                          )}
 
-                            {analysisResult.isUncertain && (
-                              <p className="mt-1.5 text-xs font-semibold text-amber-900">
-                                Closest visual class: {analysisResult.predictedDisplay} (
-                                {analysisResult.confidencePercent?.toFixed(1)}%)
+                          {analysisResult.topPredictions?.length > 0 && (
+                            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                                Top 3 Visual Matches (Unchanged Model Output)
+                              </h3>
+                              <ul className="mt-3 space-y-2.5">
+                                {analysisResult.topPredictions.map((item) => {
+                                  const pct = Math.min(
+                                    100,
+                                    Math.max(0, Number(item.confidence_percent || 0))
+                                  )
+                                  const matchFlag = item.matches_selected_crop
+                                  return (
+                                    <li key={`${item.rank}-${item.raw_class}`} className="text-xs">
+                                      <div className="flex items-center justify-between gap-2 font-medium text-slate-800">
+                                        <span className="flex min-w-0 items-center gap-1.5">
+                                          <span className="truncate">
+                                            #{item.rank} {item.display_name}
+                                          </span>
+                                          {matchFlag === true && (
+                                            <span className="shrink-0 rounded-full bg-emerald-100 px-1.5 py-0.5 text-[10px] font-semibold text-forest-900">
+                                              Selected crop
+                                            </span>
+                                          )}
+                                          {matchFlag === false && (
+                                            <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900">
+                                              Other crop
+                                            </span>
+                                          )}
+                                        </span>
+                                        <span className="shrink-0 font-semibold text-slate-900">
+                                          {pct.toFixed(1)}%
+                                        </span>
+                                      </div>
+                                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                                        <div
+                                          className={`h-full rounded-full ${
+                                            item.rank === 1
+                                              ? analysisResult.isUncertain
+                                                ? 'bg-amber-500'
+                                                : 'bg-emerald-600'
+                                              : matchFlag === true
+                                                ? 'bg-sky-600'
+                                                : 'bg-slate-400'
+                                          }`}
+                                          style={{ width: `${pct}%` }}
+                                        />
+                                      </div>
+                                    </li>
+                                  )
+                                })}
+                              </ul>
+                            </div>
+                          )}
+
+                          {analysisResult.preventionGuidance && (
+                            <div className="rounded-2xl border border-emerald-200 bg-white p-4 text-xs sm:text-sm">
+                              <div className="flex items-center gap-2 font-bold text-forest-900">
+                                <ShieldCheck
+                                  className="h-4 w-4 shrink-0 text-emerald-600"
+                                  aria-hidden="true"
+                                />
+                                <span>{analysisResult.preventionGuidance.title}</span>
+                              </div>
+                              <ul className="mt-2.5 list-disc space-y-1.5 pl-5 text-slate-700">
+                                {analysisResult.preventionGuidance.steps?.map((step, idx) => (
+                                  <li key={idx} className="leading-relaxed">
+                                    {step}
+                                  </li>
+                                ))}
+                              </ul>
+                              <p className="mt-3 rounded-xl bg-slate-50 p-2.5 text-xs leading-relaxed text-slate-600">
+                                {analysisResult.preventionGuidance.safety_note}
                               </p>
-                            )}
-
-                            <p
-                              className={`mt-1.5 text-xs leading-relaxed sm:text-sm ${
-                                analysisResult.isUncertain ? 'text-amber-900' : 'text-slate-700'
-                              }`}
-                            >
-                              {analysisResult.message}
-                            </p>
-                          </div>
-                        </div>
-                      </div>
-
-                      {analysisResult.topPredictions?.length > 0 && (
-                        <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
-                          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600">
-                            Top 3 Visual Matches
-                          </h3>
-                          <ul className="mt-3 space-y-2.5">
-                            {analysisResult.topPredictions.map((item) => {
-                              const pct = Math.min(100, Math.max(0, Number(item.confidence_percent || 0)))
-                              return (
-                                <li key={`${item.rank}-${item.raw_class}`} className="text-xs">
-                                  <div className="flex items-center justify-between gap-2 font-medium text-slate-800">
-                                    <span className="truncate">
-                                      #{item.rank} {item.display_name}
-                                    </span>
-                                    <span className="shrink-0 font-semibold text-slate-900">
-                                      {pct.toFixed(1)}%
-                                    </span>
-                                  </div>
-                                  <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
-                                    <div
-                                      className={`h-full rounded-full ${
-                                        item.rank === 1
-                                          ? analysisResult.isUncertain
-                                            ? 'bg-amber-500'
-                                            : 'bg-emerald-600'
-                                          : 'bg-slate-400'
-                                      }`}
-                                      style={{ width: `${pct}%` }}
-                                    />
-                                  </div>
-                                </li>
-                              )
-                            })}
-                          </ul>
-                        </div>
-                      )}
-
-                      {analysisResult.preventionGuidance && (
-                        <div className="rounded-2xl border border-emerald-200 bg-white p-4 text-xs sm:text-sm">
-                          <div className="flex items-center gap-2 font-bold text-forest-900">
-                            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden="true" />
-                            <span>{analysisResult.preventionGuidance.title}</span>
-                          </div>
-                          <ul className="mt-2.5 list-disc space-y-1.5 pl-5 text-slate-700">
-                            {analysisResult.preventionGuidance.steps?.map((step, idx) => (
-                              <li key={idx} className="leading-relaxed">
-                                {step}
-                              </li>
-                            ))}
-                          </ul>
-                          <p className="mt-3 rounded-xl bg-slate-50 p-2.5 text-xs leading-relaxed text-slate-600">
-                            {analysisResult.preventionGuidance.safety_note}
-                          </p>
-                        </div>
-                      )}
-                    </>
+                            </div>
+                          )}
+                        </>
+                      )
+                    })()
                   ) : (
                     <div className="flex items-start gap-3 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
                       <Info className="mt-0.5 h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />

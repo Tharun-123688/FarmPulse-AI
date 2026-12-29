@@ -199,6 +199,35 @@ export async function analyzeLeafImage(req, res, next) {
 
       const modelLoaded = Boolean(aiData.model_loaded)
 
+      const rawCropValidation = aiData.crop_validation
+      const cropValidation = rawCropValidation
+        ? {
+            status: rawCropValidation.status || 'unspecified',
+            selectedCrop: rawCropValidation.selected_crop || cropName,
+            selectedCropGroup: rawCropValidation.selected_crop_group || null,
+            isSupportedCrop:
+              typeof rawCropValidation.is_supported_crop === 'boolean'
+                ? rawCropValidation.is_supported_crop
+                : null,
+            isLowConfidence: Boolean(rawCropValidation.is_low_confidence),
+            highestOverallMatchesSelectedCrop:
+              typeof rawCropValidation.highest_overall_matches_selected_crop === 'boolean'
+                ? rawCropValidation.highest_overall_matches_selected_crop
+                : null,
+            matchingPredictionCount:
+              typeof rawCropValidation.matching_prediction_count === 'number'
+                ? rawCropValidation.matching_prediction_count
+                : 0,
+            hasMatchingPrediction: Boolean(rawCropValidation.has_matching_prediction),
+            highestOverallPrediction: rawCropValidation.highest_overall_prediction || null,
+            highestMatchingPrediction: rawCropValidation.highest_matching_prediction || null,
+            matchingPredictions: Array.isArray(rawCropValidation.matching_predictions)
+              ? rawCropValidation.matching_predictions
+              : [],
+            note: rawCropValidation.note || null,
+          }
+        : null
+
       return res.status(200).json({
         success: true,
         analysisStatus: aiData.analysis_status || 'not_configured',
@@ -223,6 +252,7 @@ export async function analyzeLeafImage(req, res, next) {
         diagnosisConfidenceLevel: aiData.diagnosis_confidence_level || null,
         isUncertain: Boolean(aiData.is_uncertain),
         cropScopeWarning: aiData.crop_scope_warning || null,
+        cropValidation,
         topPredictions: Array.isArray(aiData.top_predictions) ? aiData.top_predictions : [],
         preventionGuidance: aiData.prevention_guidance || null,
         disclaimer: aiData.disclaimer || null,
