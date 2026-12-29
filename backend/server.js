@@ -14,10 +14,24 @@ import { errorHandler, notFoundHandler } from './middleware/errorHandler.js'
 
 const app = express()
 
+function normalizeOrigin(rawUrl) {
+  const trimmed = (rawUrl || '').trim().replace(/\/+$/, '')
+  if (!trimmed) return ''
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(trimmed)) {
+    return `http://${trimmed}`
+  }
+  return `https://${trimmed}`
+}
+
 const PORT = Number(process.env.PORT) || 5000
-const FRONTEND_URL = (process.env.FRONTEND_URL || 'http://localhost:5173')
-  .trim()
-  .replace(/\/+$/, '')
+const parsedFrontendUrls = (process.env.FRONTEND_URL || 'http://localhost:5173')
+  .split(',')
+  .map(normalizeOrigin)
+  .filter(Boolean)
+const FRONTEND_ORIGINS =
+  parsedFrontendUrls.length > 0 ? parsedFrontendUrls : ['http://localhost:5173']
+const CORS_ORIGIN = FRONTEND_ORIGINS.length === 1 ? FRONTEND_ORIGINS[0] : FRONTEND_ORIGINS
 
 if (!process.env.JWT_SECRET) {
   console.warn(
@@ -31,7 +45,7 @@ app.use(helmet())
 // Allow requests from the React + Vite frontend
 app.use(
   cors({
-    origin: FRONTEND_URL,
+    origin: CORS_ORIGIN,
     credentials: true,
   })
 )
@@ -69,7 +83,7 @@ async function startServer() {
     console.log(
       `[Server] FarmPulse AI backend running on http://localhost:${PORT} (${process.env.NODE_ENV || 'development'})`
     )
-    console.log(`[Server] CORS allowed origin: ${FRONTEND_URL}`)
+    console.log(`[Server] CORS allowed origin(s): ${FRONTEND_ORIGINS.join(', ')}`)
   })
 }
 

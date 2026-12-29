@@ -2,6 +2,13 @@ const API_BASE_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000')
   .trim()
   .replace(/\/+$/, '')
 
+function getNetworkErrorMessage() {
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(API_BASE_URL)) {
+    return 'Unable to reach the FarmPulse AI backend server. Make sure the backend is running on port 5000.'
+  }
+  return 'Unable to reach the FarmPulse AI backend server. Please wait a moment and try again (the server may be waking up).'
+}
+
 async function request(path, options = {}) {
   let response
   try {
@@ -13,9 +20,7 @@ async function request(path, options = {}) {
       },
     })
   } catch {
-    throw new Error(
-      'Unable to reach the FarmPulse AI backend server. Make sure the backend is running on port 5000.'
-    )
+    throw new Error(getNetworkErrorMessage())
   }
 
   let data = null
@@ -70,9 +75,7 @@ export async function analyzeCropLeaf({ imageFile, cropName, description }) {
       body: formData,
     })
   } catch {
-    throw new Error(
-      'Unable to reach the FarmPulse AI backend server. Make sure the backend is running on port 5000.'
-    )
+    throw new Error(getNetworkErrorMessage())
   }
 
   let data = null

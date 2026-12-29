@@ -37,7 +37,7 @@ function hasValidImageMagicBytes(buffer, mimeType) {
 export async function getCropDoctorStatus(req, res) {
   try {
     const aiResponse = await fetch(`${AI_SERVICE_URL}/health`, {
-      signal: AbortSignal.timeout(2500),
+      signal: AbortSignal.timeout(10000),
     })
 
     if (!aiResponse.ok) {
@@ -132,7 +132,7 @@ export async function analyzeLeafImage(req, res, next) {
       const aiResponse = await fetch(`${AI_SERVICE_URL}/analyze-leaf`, {
         method: 'POST',
         body: formData,
-        signal: AbortSignal.timeout(15000),
+        signal: AbortSignal.timeout(60000),
       })
 
       const aiData = await aiResponse.json()
@@ -180,16 +180,19 @@ export async function analyzeLeafImage(req, res, next) {
           format: aiData.image_metadata?.format || null,
         },
       })
-    } catch {
-      // FastAPI service is optional in local dev; return honest unconfigured status without crashing
+    } catch (aiError) {
+      const isTimeout =
+        aiError?.name === 'TimeoutError' || aiError?.name === 'AbortError'
+      // FastAPI service may be waking from sleep/lazy-loading or offline locally; return honest status without crashing
       return res.status(200).json({
         success: true,
         analysisStatus: 'not_configured',
-        modelConfigured: false,
+        modelConfigured: isTimeout,
         modelLoaded: false,
         aiServiceReachable: false,
-        message:
-          'Leaf image received and validated, but AI analysis is not configured yet (no trained disease model loaded, and Python FastAPI AI service is offline).',
+        message: isTimeout
+          ? 'Leaf image received and validated, but the AI service is still waking up or loading the model. Please try again in a few seconds.'
+          : 'Leaf image received and validated, but AI analysis is not configured yet (no trained disease model loaded, and Python FastAPI AI service is offline).',
         cropName,
         description: description || null,
         image: imageSummary,
