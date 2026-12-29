@@ -239,6 +239,16 @@ async def analyze_leaf(
             img_oriented = ImageOps.exif_transpose(img_meta)
             width, height = img_oriented.size
             image_format = img_meta.format
+            # Cap oversized smartphone photos safely while preserving >=512px short side
+            # so Render Free (512 MB RAM) does not spike memory before Resize(256).
+            short_side = min(width, height)
+            if short_side > 512:
+                scale = 512.0 / short_side
+                target_size = (
+                    max(512, int(round(width * scale))),
+                    max(512, int(round(height * scale))),
+                )
+                img_oriented = img_oriented.resize(target_size, Image.Resampling.BILINEAR)
             rgb_image = img_oriented.convert("RGB")
     except (UnidentifiedImageError, OSError):
         raise HTTPException(

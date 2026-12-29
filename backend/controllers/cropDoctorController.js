@@ -1,6 +1,31 @@
-const AI_SERVICE_URL = (process.env.AI_SERVICE_URL || 'http://127.0.0.1:8000')
-  .trim()
-  .replace(/\/+$/, '')
+function normalizeServiceUrl(rawUrl) {
+  const trimmed = (rawUrl || '').trim().replace(/\/+$/, '')
+  if (!trimmed) return 'http://127.0.0.1:8000'
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(trimmed)) {
+    return `http://${trimmed}`
+  }
+  return `https://${trimmed}`
+}
+
+const AI_SERVICE_URL = normalizeServiceUrl(process.env.AI_SERVICE_URL)
+const AI_HEALTH_TIMEOUT_MS = 15000
+const AI_ANALYZE_TIMEOUT_MS = 90000
+const RETRYABLE_UPSTREAM_STATUSES = new Set([502, 503, 504])
+
+async function readJsonSafely(response) {
+  const text = await response.text()
+  if (!text) return null
+  try {
+    return JSON.parse(text)
+  } catch {
+    return null
+  }
+}
+
+function waitMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
 /**
  * Checks image file magic bytes so renamed non-image files cannot bypass MIME checks.
@@ -37,20 +62,24 @@ function hasValidImageMagicBytes(buffer, mimeType) {
 export async function getCropDoctorStatus(req, res) {
   try {
     const aiResponse = await fetch(`${AI_SERVICE_URL}/health`, {
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(AI_HEALTH_TIMEOUT_MS),
     })
 
-    if (!aiResponse.ok) {
+    const aiData = await readJsonSafely(aiResponse)
+
+    if (!aiResponse.ok || !aiData) {
+      const isWaking = RETRYABLE_UPSTREAM_STATUSES.has(aiResponse.status)
       return res.status(200).json({
         success: true,
         aiServiceReachable: false,
-        modelConfigured: false,
+        modelConfigured: isWaking,
         modelLoaded: false,
-        message: 'AI service responded unexpectedly. AI analysis is not configured yet.',
+        message: isWaking
+          ? 'AI service is waking up or restarting. Please wait 30–60 seconds and try again.'
+          : 'AI service responded unexpectedly. AI analysis is temporarily unavailable.',
       })
     }
 
-    const aiData = await aiResponse.json()
     return res.status(200).json({
       success: true,
       aiServiceReachable: true,
@@ -62,14 +91,16 @@ export async function getCropDoctorStatus(req, res) {
         aiData.message ||
         'AI service is running. No trained plant disease model is configured yet.',
     })
-  } catch {
+  } catch (aiError) {
+    const isTimeout = aiError?.name === 'TimeoutError' || aiError?.name === 'AbortError'
     return res.status(200).json({
       success: true,
       aiServiceReachable: false,
-      modelConfigured: false,
+      modelConfigured: isTimeout,
       modelLoaded: false,
-      message:
-        'AI analysis is not configured yet (Python FastAPI service is currently offline).',
+      message: isTimeout
+        ? 'AI service is waking up (free hosting spin-down). Please try again in 30–60 seconds.'
+        : 'AI analysis is not configured yet (Python FastAPI service is currently offline).',
     })
   }
 }
@@ -119,23 +150,45 @@ export async function analyzeLeafImage(req, res, next) {
       sizeBytes: req.file.size,
     }
 
-    // Attempt to forward validated image to Python FastAPI AI service
+    // Attempt to forward validated image to Python FastAPI AI service (retry once on brief wake-up 502/503/504)
     try {
-      const formData = new FormData()
-      const blob = new Blob([req.file.buffer], { type: req.file.mimetype })
-      formData.append('file', blob, req.file.originalname || 'leaf.jpg')
-      formData.append('crop_name', cropName)
-      if (description) {
-        formData.append('description', description)
+      const sendAnalyzeRequest = async () => {
+        const formData = new FormData()
+        const blob = new Blob([req.file.buffer], { type: req.file.mimetype })
+        formData.append('file', blob, req.file.originalname || 'leaf.jpg')
+        formData.append('crop_name', cropName)
+        if (description) {
+          formData.append('description', description)
+        }
+        return fetch(`${AI_SERVICE_URL}/analyze-leaf`, {
+          method: 'POST',
+          body: formData,
+          signal: AbortSignal.timeout(AI_ANALYZE_TIMEOUT_MS),
+        })
       }
 
-      const aiResponse = await fetch(`${AI_SERVICE_URL}/analyze-leaf`, {
-        method: 'POST',
-        body: formData,
-        signal: AbortSignal.timeout(60000),
-      })
+      let aiResponse = await sendAnalyzeRequest()
+      if (RETRYABLE_UPSTREAM_STATUSES.has(aiResponse.status)) {
+        await waitMs(4000)
+        aiResponse = await sendAnalyzeRequest()
+      }
 
-      const aiData = await aiResponse.json()
+      const aiData = await readJsonSafely(aiResponse)
+
+      if (RETRYABLE_UPSTREAM_STATUSES.has(aiResponse.status) || (aiResponse.ok && !aiData)) {
+        return res.status(200).json({
+          success: true,
+          analysisStatus: 'ai_unavailable',
+          modelConfigured: true,
+          modelLoaded: false,
+          aiServiceReachable: false,
+          message:
+            'Leaf image received and validated, but the AI service is currently waking up or restarting. Please wait 30–60 seconds and click Analyze Image again.',
+          cropName,
+          description: description || null,
+          image: imageSummary,
+        })
+      }
 
       if (!aiResponse.ok) {
         return res.status(aiResponse.status >= 400 && aiResponse.status < 500 ? 400 : 502).json({
